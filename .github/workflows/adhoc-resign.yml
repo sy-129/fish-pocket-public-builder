@@ -1,0 +1,92 @@
+name: ad-hoc 重签（供全能签的测试包）
+
+# 只做一件事：把既有 run 的已编译 .app 由内到外 ad-hoc 重签（codesign -s -，无需证书），
+# 再打一个 zip -y 的 IPA。不重编译、不接触任何证书/描述文件、不宣称可直接安装。
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 已编译 App 的来源 run id
+        default: "47420307587"
+      artifact_name:
+        description: 来源 artifact 名称（tar 包）
+        default: "FishPocket-app-before-sign"
+      tag:
+        description: Release tag（已存在则中止，不覆盖）
+        default: "adhoc-resign-1"
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: adhoc-resign-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  resign:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: 取回已编译 App（仅平台授权）
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: dl
+
+      - name: 解 tar
+        run: |
+          set -euo pipefail
+          mkdir -p ex
+          tar -xzf dl/*.tar.gz -C ex
+          ls -la ex/Applications
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "ex/Applications/DshIOS.app/Info.plist"
+
+      - name: ad-hoc 由内到外重签（逐对象计时/超时/stderr）
+        run: python3 scripts/adhoc_resign.py "ex/Applications/DshIOS.app" --timeout 900
+
+      - name: 打包 IPA（zip -y 保留符号链接）
+        run: |
+          set -euo pipefail
+          mkdir -p ipa/Payload
+          cp -R ex/Applications/DshIOS.app ipa/Payload/
+          (cd ipa && zip -qry ../FishPocket-purged-adhoc-resign.ipa Payload)
+          ls -l FishPocket-purged-adhoc-resign.ipa
+
+      - name: 重解包后再次 deep strict 校验
+        run: |
+          set -euo pipefail
+          rm -rf verify && mkdir verify
+          (cd verify && unzip -q ../FishPocket-purged-adhoc-resign.ipa)
+          APP="verify/Payload/DshIOS.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          if [ -e "$APP/embedded.mobileprovision" ]; then echo "错误: 包内有描述文件"; exit 1; fi
+          echo "Bundle ID: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")"
+          echo "无 profile、deep strict 通过"
+
+      - name: SHA256
+        run: |
+          set -euo pipefail
+          shasum -a 256 FishPocket-purged-adhoc-resign.ipa | tee SHA256SUMS.txt
+          ls -l FishPocket-purged-adhoc-resign.ipa SHA256SUMS.txt
+
+      - name: 发布 Release（已存在则中止，不覆盖）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "release $TAG 已存在；按约定不覆盖，中止"
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --title "Fish Pocket purge ad-hoc 重签 $TAG" \
+            --notes "ad-hoc（codesign -s -）由内到外重签，供全能签再签的测试包；不宣称可直接安装。来源 run: ${{ inputs.run_id }}；未重编译、未接触证书/描述文件。" \
+            FishPocket-purged-adhoc-resign.ipa SHA256SUMS.txt
+          gh release view "$TAG" --repo "${{ github.repository }}" --json assets \
+            --jq '.assets[] | "\(.name) \(.size) \(.url)"'
