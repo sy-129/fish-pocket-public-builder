@@ -1,0 +1,151 @@
+name: Fish Pocket · purge 满血（未签名 IPA）
+
+# 公开仓库专用：不接触任何证书/密钥/描述文件，只产出未签名 IPA，
+# 由使用者用 全能签 / AltStore / Sideloadly 自行签名安装。
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream:
+        description: 上游源码仓库
+        default: imsai-sh/fish-pocket
+      purge_repo:
+        description: purge 插件仓库
+        default: kingcharleslzy-ai/dsh-purge
+      purge_ref:
+        description: purge 分支/标签
+        default: main
+      with_workflow_plugin:
+        description: 是否打入破甲工作流插件
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fp-unsigned-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ipa:
+    runs-on: xcode-27          # GitHub-hosted 标准镜像（arm64），含 /Applications/Xcode_27.2.app
+    timeout-minutes: 60
+    env:
+      APP_BUNDLE_ID: com.Lj6Cpx.ORZgvWV
+    steps:
+      - name: 取本仓库（脚本）
+        uses: actions/checkout@v5
+
+      - name: 取上游源码
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.upstream }}
+          path: src
+          fetch-depth: 1
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: src/engine/package-lock.json
+
+      - name: Xcode
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+
+      - name: 依赖
+        working-directory: src
+        run: |
+          scripts/fetch-nodejs-mobile.sh
+          scripts/fetch-python.sh
+          scripts/build-libgit2.sh
+          scripts/fetch-ffmpeg.sh
+
+      - name: 组装引擎
+        working-directory: src
+        run: scripts/build-engine.sh
+
+      - name: 注入 purge
+        working-directory: src
+        env:
+          PURGE_REPO: ${{ inputs.purge_repo }}
+          PURGE_REF: ${{ inputs.purge_ref }}
+        run: bash "$GITHUB_WORKSPACE/scripts/inject-purge.sh"
+
+      - name: 注入破甲工作流
+        if: ${{ inputs.with_workflow_plugin }}
+        working-directory: src
+        run: bash "$GITHUB_WORKSPACE/scripts/inject-workflow-plugin.sh"
+
+      - name: 引擎自检
+        working-directory: src
+        run: |
+          node --check app/build/nodejs-project/main.mjs
+          node --check app/build/nodejs-project/boot.mjs
+          node -e "import('./app/build/nodejs-project/node_modules/dsh-purge/lib/index.js').then(m=>console.log('purge ok:',Object.keys(m).join(',')))"
+
+      - name: 生成工程
+        working-directory: src
+        run: |
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd app && xcodegen generate --quiet
+
+      - name: Archive（不签名）
+        working-directory: src/app
+        run: |
+          xcodebuild -project DshIOS.xcodeproj -scheme DshIOS \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath build/DshIOS.xcarchive archive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            ARCHS=arm64
+
+      - name: 主 App only（移除扩展与手表，改 Bundle ID 与 BGTask 标识）
+        working-directory: src/app
+        run: |
+          set -euo pipefail
+          APP="build/DshIOS.xcarchive/Products/Applications/DshIOS.app"
+          rm -rf "$APP/PlugIns" "$APP/Watch" "$APP/Extensions"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $APP_BUNDLE_ID" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Delete :BGTaskSchedulerPermittedIdentifiers" "$APP/Info.plist" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :BGTaskSchedulerPermittedIdentifiers array" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :BGTaskSchedulerPermittedIdentifiers:0 string $APP_BUNDLE_ID.task.*" "$APP/Info.plist"
+          echo "--- 校验 ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :BGTaskSchedulerPermittedIdentifiers" "$APP/Info.plist"
+          [ ! -e "$APP/embedded.mobileprovision" ] && echo "未嵌描述文件（符合预期）"
+
+      - name: tar 已编译 App（保留符号链接与权限）
+        run: |
+          set -euo pipefail
+          tar -czf "$RUNNER_TEMP/app-before-sign.tar.gz" \
+            -C src/app/build/DshIOS.xcarchive/Products Applications
+          ls -lh "$RUNNER_TEMP/app-before-sign.tar.gz"
+
+      - name: 上传已编译 App 包
+        uses: actions/upload-artifact@v4
+        with:
+          name: FishPocket-app-before-sign
+          path: ${{ runner.temp }}/app-before-sign.tar.gz
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: 打未签名 IPA（zip -y 保留符号链接）
+        working-directory: src/app
+        run: |
+          set -euo pipefail
+          APP="build/DshIOS.xcarchive/Products/Applications/DshIOS.app"
+          mkdir -p build/ipa/Payload
+          cp -R "$APP" build/ipa/Payload/
+          (cd build/ipa && zip -qry "../FishPocket-purged-unsigned.ipa" Payload)
+          ls -lh build/FishPocket-purged-unsigned.ipa
+          echo "说明：本 IPA 未签名，需自行用 全能签/AltStore/Sideloadly 签名后安装"
+
+      - name: 上传未签名 IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: FishPocket-purged-unsigned-ipa
+          path: src/app/build/FishPocket-purged-unsigned.ipa
+          retention-days: 3
+          if-no-files-found: error
