@@ -47,7 +47,9 @@ class MachO:
 
     @property
     def is_loadable(self):
-        return self.container in ("thin", "fat") and self.filetype in LOADABLE_FILETYPES
+        if self.container == "fat":
+            return True   # slices 未逐解析；fat 本体必须作为独立对象签
+        return self.container == "thin" and self.filetype in LOADABLE_FILETYPES
 
     @property
     def filetype_name(self):
@@ -210,7 +212,7 @@ def scan(app):
                 continue
             if not d.endswith(BUNDLE_SUFFIXES) and bundle_info_plist(full) is None:
                 continue
-            bundles.append(full)
+            bundles.append(os.path.realpath(full))
 
     code_bundles, resource_bundles, bundle_errors = [], [], []
     exe_to_bundle = {}
@@ -220,7 +222,7 @@ def scan(app):
             info = probe_macho(exe)
             if info is not None and info.is_loadable:
                 code_bundles.append((b, exe, info))
-                exe_to_bundle[os.path.abspath(exe)] = b
+                exe_to_bundle[os.path.realpath(exe)] = b
             else:
                 bundle_errors.append((b, "executable 不是可加载 Mach-O (%s)" % (info if info else "无法识别")))
         elif reason == "exe-missing":
@@ -231,35 +233,28 @@ def scan(app):
 
 
 def build_targets(app, macho_files, code_bundles, exe_to_bundle, skip_paths=()):
-    """把每个 Mach-O 归到最近 code bundle 可执行，或自身；去重后按深度降序。"""
-    bundle_dirs = sorted({os.path.abspath(b) for b, _, _ in code_bundles}, key=len, reverse=True)
+    """只有真实的 CFBundleExecutable 本体才映射为其 bundle 目录；其余可加载 Mach-O 一律独立。
+
+    不按"最近的祖先 bundle"合并：框架内部的 helper / 额外 dylib 必须作为独立对象先签，
+    再由父 bundle 后签。路径统一用 realpath，避免 Versions/Current 之类的别名重复计数。
+    """
+    exe_map = {os.path.realpath(p): os.path.realpath(b) for p, b in exe_to_bundle.items()}
+    skip = {os.path.realpath(x) for x in skip_paths}
     targets = {}
     standalone = []
-    skip = {os.path.abspath(x) for x in skip_paths}
     for path, info in macho_files:
-        ap = os.path.abspath(path)
-        if not info.is_loadable or ap in skip:
+        rp = os.path.realpath(path)
+        if not info.is_loadable or rp in skip:
             continue
-        if ap in exe_to_bundle:
-            b = exe_to_bundle[ap]
-            targets[os.path.abspath(b)] = (os.path.abspath(b), "bundle")
-            continue
-        owner = None
-        for b in bundle_dirs:
-            if ap.startswith(b + os.sep):
-                owner = b
-                break
+        owner = exe_map.get(rp)
         if owner:
             targets[owner] = (owner, "bundle")
-        else:
-            targets[ap] = (ap, "dylib" if path.endswith(".dylib") else "macho")
-            standalone.append(ap)
-
-    def depth(p):
-        return p.count(os.sep)
+            continue
+        targets[rp] = (rp, "macho")
+        standalone.append(rp)
 
     items = [(p, k) for p, k in targets.values()]
-    items.sort(key=lambda t: (-depth(t[0]), t[0]))
+    items.sort(key=lambda t: (-t[0].count(os.sep), t[0]))
     return items, standalone
 
 
