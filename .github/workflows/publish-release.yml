@@ -1,0 +1,68 @@
+name: 发布未签名 IPA（Release 直链）
+
+# 只为把既有 run 的 artifact 发布成 Release 资产，供浏览器直接下载。
+# 不重编译、不签名、不接触任何证书或描述文件。
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 产物来源 run id
+        default: "47420307587"
+      artifact_name:
+        description: 要取的 artifact 名称
+        default: FishPocket-purged-unsigned-ipa
+      tag:
+        description: Release tag
+        default: unsigned-build-1
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: publish-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: 取回历史 run 的 artifact（仅平台授权）
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: dl
+
+      - name: 取出 IPA 并算 sha256
+        run: |
+          set -euo pipefail
+          find dl -maxdepth 3 -type f | head -20
+          IPA="$(find dl -type f -name '*.ipa' | head -1)"
+          [ -n "$IPA" ] || { echo "artifact 里没有 ipa"; exit 1; }
+          cp "$IPA" FishPocket-purged-unsigned.ipa
+          sha256sum FishPocket-purged-unsigned.ipa | tee SHA256SUMS.txt
+          ls -l FishPocket-purged-unsigned.ipa SHA256SUMS.txt
+
+      - name: 发布 Release（已存在则复用）
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            echo "release $TAG 已存在，只补传资产"
+            gh release upload "$TAG" FishPocket-purged-unsigned.ipa SHA256SUMS.txt \
+              --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" \
+              --repo "${{ github.repository }}" \
+              --title "Fish Pocket purge 未签名 ${TAG}" \
+              --notes "purge 全量清洗 + 破甲工作流；主 App only（已移除扩展/手表）；Bundle ID com.Lj6Cpx.ORZgvWV；**未签名**，需自行用 全能签/AltStore/Sideloadly 签名安装。来源 run: ${{ inputs.run_id }}" \
+              FishPocket-purged-unsigned.ipa SHA256SUMS.txt
+          fi
+          gh release view "$TAG" --repo "${{ github.repository }}" --json assets \
+            --jq '.assets[] | "\(.name) \(.size) \(.url)"'
