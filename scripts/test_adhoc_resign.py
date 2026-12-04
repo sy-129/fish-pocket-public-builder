@@ -67,6 +67,13 @@ def build_app(root):
     plist(os.path.join(res, "Info.plist"), {"CFBundleName": "mathFonts"})
     write(os.path.join(res, "font.ttf"), b"\0\1\0\0fake-font")
 
+    # 6.5) Foo.framework：本体的可执行 → 归目录；内部 helper/dylib → 必须独立
+    foo = os.path.join(app, "Frameworks", "Foo.framework")
+    write(os.path.join(foo, "Foo"), thin64_le())
+    plist(os.path.join(foo, "Info.plist"), {"CFBundleExecutable": "Foo"})
+    write(os.path.join(foo, "Helpers", "helper"), thin64_le())          # 无后缀
+    write(os.path.join(foo, "libextra.dylib"), thin64_le())            # .dylib
+
     # 7) MH_OBJECT（可加载但不应作为签名目标）
     write(os.path.join(app, "obj", "blob.o"), thin64_le(filetype=1))
 
@@ -104,7 +111,8 @@ def main():
     obj = [i for p, i in macho_files if p.endswith("blob.o")][0]
     ok &= check("MH_OBJECT 非可加载", not obj.is_loadable, str(obj))
 
-    items, standalone = mod.build_targets(app, macho_files, code_bundles, exe_map)
+    items, standalone = mod.build_targets(app, macho_files, code_bundles, exe_map,
+                                           skip_paths=[os.path.join(app, "DshIOS")])
     order = [os.path.relpath(p, app) for p, _ in items]
     idx_b = next(i for i, p in enumerate(order) if p.endswith("B.framework"))
     idx_a = next(i for i, p in enumerate(order) if p.endswith("A.framework") and "Frameworks/A.framework" in p)
@@ -112,6 +120,21 @@ def main():
     ok &= check("独立 Mach-O 进入目标", any("noext" in p for p in order) and any("mod.so" in p for p in order), str(order))
     ok &= check("MH_OBJECT 不进目标", not any("blob.o" in p for p in order), str(order))
     ok &= check("资源 bundle 不进目标", not any("mathFonts" in p for p in order), str(order))
+
+    # --- 新增：Foo.framework 的合并/独立判定与精确目标数 ---
+    has_foo_bundle = any(p == "Frameworks/Foo.framework" for p in order)
+    has_helper = any(p == "Frameworks/Foo.framework/Helpers/helper" for p in order)
+    has_extra = any(p == "Frameworks/Foo.framework/libextra.dylib" for p in order)
+    ok &= check("Foo.framework 本体按目录签", has_foo_bundle, str(order))
+    ok &= check("Foo 内无后缀 helper 独立成目标", has_helper, str(order))
+    ok &= check("Foo 内 libextra.dylib 独立成目标", has_extra, str(order))
+    idx_helper = order.index("Frameworks/Foo.framework/Helpers/helper") if has_helper else 999
+    idx_extra = order.index("Frameworks/Foo.framework/libextra.dylib") if has_extra else 999
+    idx_foo = order.index("Frameworks/Foo.framework") if has_foo_bundle else -1
+    ok &= check("helper 先于父 Foo.framework", idx_helper < idx_foo, "helper=%d foo=%d" % (idx_helper, idx_foo))
+    ok &= check("libextra 先于父 Foo.framework", idx_extra < idx_foo, "extra=%d foo=%d" % (idx_extra, idx_foo))
+    ok &= check("精确目标数 = 9（3 bundle + 6 独立）", len(order) == 9, "len=%d %s" % (len(order), order))
+    ok &= check("独立 Mach-O 计数 = 6", len(standalone) == 6, "standalone=%d" % len(standalone))
 
     print("\n全部通过" if ok else "\n存在失败项")
     return 0 if ok else 1
