@@ -101,13 +101,13 @@ def bundle_executable(bundle):
 
 
 def collect_targets(app):
-    """由内到外收集要签的对象：[(路径, 类型, 其二进制)]，已排序。
+    """由内到外收集要签的对象：[(路径, 类型, 其二进制)]。
 
-    - framework/appex/bundle/xpc：读 Info.plist 的 CFBundleExecutable 定位真实二进制
-    - .dylib：直接用魔数判定
-    跳过 _CodeSignature 与符号链接（避免重复签同一目标）。
+    统一按「路径深度降序」排序：任何位于父 bundle 内部的 dylib/framework 都比父级更深，
+    因此全局深度排序即可保证子项先签、父项后签；不再出现"先签父框架、后签其内部 dylib"
+    导致父框架封印失效的情况。主 App 在调用方最后单独签。
     """
-    bundles, dylibs = [], []
+    items = []
     for root, dirs, files in os.walk(app):
         dirs[:] = [d for d in dirs if d != "_CodeSignature"]
         for d in list(dirs):
@@ -115,20 +115,20 @@ def collect_targets(app):
             if os.path.islink(full) or not d.endswith(BUNDLE_SUFFIXES):
                 continue
             exe = bundle_executable(full)
-            bundles.append((full, "bundle", exe))
+            items.append((full, "bundle", exe))
         for fn in files:
             full = os.path.join(root, fn)
             if os.path.islink(full) or not fn.endswith(".dylib"):
                 continue
             if kind_of(full):
-                dylibs.append((full, "dylib", full))
+                items.append((full, "dylib", full))
 
     def depth(p):
         return p.count(os.sep)
 
-    bundles.sort(key=lambda t: (-depth(t[0]), t[0]))
-    dylibs.sort(key=lambda t: (-depth(t[0]), t[0]))
-    return bundles + dylibs
+    # 深度降序；同深度时先 dylib 再 bundle，最后按路径稳定排序
+    items.sort(key=lambda t: (-depth(t[0]), 0 if t[1] == "dylib" else 1, t[0]))
+    return items
 
 
 def run_codesign(args, timeout):
