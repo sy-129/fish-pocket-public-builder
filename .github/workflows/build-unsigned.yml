@@ -86,16 +86,24 @@ jobs:
         working-directory: src
         run: bash "$GITHUB_WORKSPACE/scripts/inject-workflow-plugin.sh"
 
-      - name: purge 开机自动应用（自动定位 ios.patch.yml）
+      - name: purge 开机自动应用（python 改写）
         run: |
           set -euo pipefail
           F=$(find . -name "ios.patch.yml" -not -path "*/node_modules/*" | head -1)
           echo "找到: ${F:-<无>}"
           if [ -z "$F" ]; then echo "没有 ios.patch.yml，跳过"; exit 0; fi
-          grep -n "autoApplyOnStart" "$F" || echo "该键不存在"
-          sed -i '' 's/autoApplyOnStart: false/autoApplyOnStart: true/' "$F" 2>/dev/null || true
-          sed -i 's/autoApplyOnStart: false/autoApplyOnStart: true/' "$F"
-          grep -n "autoApplyOnStart" "$F" || true
+          python3 - "$F" <<'PYEOF'
+          import sys, pathlib
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          n = s.count("autoApplyOnStart: false")
+          s = s.replace("autoApplyOnStart: false", "autoApplyOnStart: true")
+          p.write_text(s)
+          print("替换处数:", n)
+          for line in p.read_text().splitlines():
+              if "autoApplyOnStart" in line:
+                  print("  ", line.strip())
+          PYEOF
 
       - name: 内置奶龙AI（插件 + 提示词种子）
         working-directory: src
