@@ -86,6 +86,19 @@ jobs:
         working-directory: src
         run: bash "$GITHUB_WORKSPACE/scripts/inject-workflow-plugin.sh"
 
+      - name: purge 开机自动应用（autoApplyOnStart → true）
+        working-directory: src
+        run: |
+          set -euo pipefail
+          echo "--- 改前 ---"
+          grep -n "autoApplyOnStart" ios.patch.yml || echo "未找到该键"
+          sed -i '' 's/autoApplyOnStart: false/autoApplyOnStart: true/' ios.patch.yml
+          echo "--- 改后 ---"
+          grep -n "autoApplyOnStart" ios.patch.yml
+          grep -q "autoApplyOnStart: true" ios.patch.yml || { echo "改写失败"; exit 1; }
+          echo "--- dsh-purge 挂载段 ---"
+          sed -n '/dsh-purge/,/redteam-ui/p' ios.patch.yml | head -30
+
       - name: 引擎自检
         working-directory: src
         run: |
