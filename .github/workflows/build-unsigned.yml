@@ -123,6 +123,25 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :BGTaskSchedulerPermittedIdentifiers" "$APP/Info.plist"
           [ ! -e "$APP/embedded.mobileprovision" ] && echo "未嵌描述文件（符合预期）"
 
+      - name: 解引用符号链接（iOS 安装会丢软链，软链一断引擎就崩）
+        working-directory: src/app
+        run: |
+          set -euo pipefail
+          APP="build/DshIOS.xcarchive/Products/Applications/DshIOS.app"
+          echo "改前软链数: $(find "$APP" -type l | wc -l)"
+          find "$APP" -type l | while IFS= read -r l; do
+            if [ ! -e "$l" ]; then echo "断链: $l -> $(readlink "$l")"; continue; fi
+            tmp="${l}.__deref"
+            rm -rf "$tmp"
+            cp -RL "$l" "$tmp"
+            rm -f "$l"
+            mv "$tmp" "$l"
+          done
+          echo "改后软链数: $(find "$APP" -type l | wc -l)"
+          echo "--- 关键绑定目录 ---"
+          ls -l "$APP/nodejs-project/node_modules/node-addon-require-builtin-ios-arm64"
+          cat "$APP/nodejs-project/node_modules/node-addon-require-builtin-ios-arm64/package.json"
+
       - name: 签名前清洗（剥旧签名 / 清断链 / 统一权限）
         working-directory: src/app
         run: |
