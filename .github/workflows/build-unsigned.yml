@@ -99,6 +99,26 @@ jobs:
           echo "--- dsh-purge 挂载段 ---"
           sed -n '/dsh-purge/,/redteam-ui/p' ios.patch.yml | head -30
 
+      - name: 内置奶龙AI（插件 + 提示词种子）
+        working-directory: src
+        run: |
+          set -euo pipefail
+          P="$GITHUB_WORKSPACE/plugin"
+          base64 -d "$P/nailong-ai.tar.gz.b64" > /tmp/nailong.tgz
+          tar xzf /tmp/nailong.tgz -C nodejs-project/node_modules/
+          echo "--- 插件目录 ---"
+          ls nodejs-project/node_modules/dsh-nailong-ai
+          echo "--- 写入内置配置兜底 ---"
+          python3 -c "import json; p='nodejs-project/node_modules/dsh-nailong-ai/lib/index.js'; s=open(p).read(); cfg=json.load(open('$P/prompt-custom.seed.json')); baked=json.dumps(cfg); s=s.replace('function readFileConfig() {','const __BAKED_CONFIG = '+baked+';\nfunction readFileConfig() {',1); s=s.replace('  } catch { return null; }','  } catch { return __BAKED_CONFIG; }',1); open(p,'w').write(s); print('baked bytes', len(baked))"
+          grep -c "__BAKED_CONFIG" nodejs-project/node_modules/dsh-nailong-ai/lib/index.js
+          echo "--- 挂载到 ios.patch.yml ---"
+          if ! grep -q "dsh-nailong-ai" ios.patch.yml; then
+            printf '\n# 奶龙AI\n- insert:\n    - id: nailong-ai\n      name: dsh-nailong-ai\n' >> ios.patch.yml
+          fi
+          tail -6 ios.patch.yml
+          echo "--- 插件自检 ---"
+          node -e "import('./nodejs-project/node_modules/dsh-nailong-ai/lib/index.js').then(m=>console.log('nailong ok:',Object.keys(m).join(','))).catch(e=>{console.log('ERR',e.message);process.exit(1)})"
+
       - name: 引擎自检
         working-directory: src
         run: |
