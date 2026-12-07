@@ -110,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           P="$GITHUB_WORKSPACE/plugin"
-          base64 -d "$P/nailong-ai.tar.gz.b64" > /tmp/nailong.tgz
+          base64 -d -i "$P/nailong-ai.tar.gz.b64" -o /tmp/nailong.tgz
           tar xzf /tmp/nailong.tgz -C nodejs-project/node_modules/
           echo "--- 插件目录 ---"
           ls nodejs-project/node_modules/dsh-nailong-ai
