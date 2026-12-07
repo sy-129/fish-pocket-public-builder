@@ -106,24 +106,36 @@ jobs:
           PYEOF
 
       - name: 内置奶龙AI（插件 + 提示词种子）
-        working-directory: src
         run: |
           set -euo pipefail
           P="$GITHUB_WORKSPACE/plugin"
           base64 -d -i "$P/nailong-ai.tar.gz.b64" -o /tmp/nailong.tgz
-          tar xzf /tmp/nailong.tgz -C nodejs-project/node_modules/
+          F=$(find . -name "ios.patch.yml" -not -path "*/node_modules/*" | head -1)
+          NJP=$(dirname "$F")
+          echo "engine dir: $NJP"
+          mkdir -p "$NJP/node_modules"
+          tar xzf /tmp/nailong.tgz -C "$NJP/node_modules/"
           echo "--- 插件目录 ---"
-          ls nodejs-project/node_modules/dsh-nailong-ai
-          echo "--- 写入内置配置兜底 ---"
-          python3 -c "import json; p='nodejs-project/node_modules/dsh-nailong-ai/lib/index.js'; s=open(p).read(); cfg=json.load(open('$P/prompt-custom.seed.json')); baked=json.dumps(cfg); s=s.replace('function readFileConfig() {','const __BAKED_CONFIG = '+baked+';\nfunction readFileConfig() {',1); s=s.replace('  } catch { return null; }','  } catch { return __BAKED_CONFIG; }',1); open(p,'w').write(s); print('baked bytes', len(baked))"
-          grep -c "__BAKED_CONFIG" nodejs-project/node_modules/dsh-nailong-ai/lib/index.js
-          echo "--- 挂载到 ios.patch.yml ---"
-          if ! grep -q "dsh-nailong-ai" ios.patch.yml; then
-            printf '\n# 奶龙AI\n- insert:\n    - id: nailong-ai\n      name: dsh-nailong-ai\n' >> ios.patch.yml
-          fi
-          tail -6 ios.patch.yml
+          ls "$NJP/node_modules/dsh-nailong-ai"
+          echo "--- 写入内置兜底 + 挂载 ---"
+          python3 - "$P/prompt-custom.seed.json" "$NJP/node_modules/dsh-nailong-ai/lib/index.js" "$NJP/ios.patch.yml" <<'PYEOF'
+          import json, sys, pathlib
+          seed = json.load(open(sys.argv[1]))
+          p = pathlib.Path(sys.argv[2]); s = p.read_text()
+          if "__BAKED_CONFIG" not in s:
+              s = s.replace("function readFileConfig() {",
+                            "const __BAKED_CONFIG = " + json.dumps(seed) + ";\nfunction readFileConfig() {", 1)
+              s = s.replace("  } catch { return null; }", "  } catch { return __BAKED_CONFIG; }", 1)
+              p.write_text(s)
+          print("baked:", "__BAKED_CONFIG" in p.read_text())
+          y = pathlib.Path(sys.argv[3]); t = y.read_text()
+          if "dsh-nailong-ai" not in t:
+              t += "\n# 奶龙AI\n- insert:\n    - id: nailong-ai\n      name: dsh-nailong-ai\n"
+              y.write_text(t)
+          print("| " + "\n| ".join(y.read_text().splitlines()[-5:]))
+          PYEOF
           echo "--- 插件自检 ---"
-          node -e "import('./nodejs-project/node_modules/dsh-nailong-ai/lib/index.js').then(m=>console.log('nailong ok:',Object.keys(m).join(','))).catch(e=>{console.log('ERR',e.message);process.exit(1)})"
+          node -e "import('./$NJP/node_modules/dsh-nailong-ai/lib/index.js').then(m=>console.log('nailong ok:',Object.keys(m).join(','))).catch(e=>{console.log('ERR',e.message);process.exit(1)})"
 
       - name: 引擎自检
         working-directory: src
